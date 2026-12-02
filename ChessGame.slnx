@@ -1,4 +1,6 @@
 <Solution>
-  <Project Path="ChessGame.Core/ChessGame.Core.csproj" />
+  <Project Path="ChessGame.Logic.Tests/ChessGame.Logic.Tests.csproj" />
   <Project Path="ChessGame.Logic/ChessGame.Logic.csproj" Id="99f331c8-bba0-434e-80bb-25d44416cc70" />
+  <Project Path="ChessGame.Server/ChessGame.Server.csproj" Id="c76ce4ce-fb81-4970-aed6-17ee5eb1bbed" />
+  <Project Path="ChessGame.Web/ChessGame.Web.csproj" Id="df1e24fb-dcc4-45df-a3c4-bb48fb119c59" />
 </Solution>

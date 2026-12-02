@@ -1,0 +1,145 @@
+@page "/"
+@implements IDisposable
+@inject ChessHubClient Hub
+@inject NavigationManager Nav
+
+<PageTitle>Շախմատ օնլայն</PageTitle>
+
+<div class="home">
+    <section class="card">
+        <h1>Նոր խաղ</h1>
+
+        <label class="field">
+            <span>Քո անունը</span>
+            <input maxlength="20" placeholder="օր.՝ Լևոն" @bind="_name" @bind:event="oninput" />
+        </label>
+
+        <div class="field">
+            <span>Ժամանակ</span>
+            <div class="chips">
+                @foreach (var tc in TimeControls)
+                {
+                    <button class="chip @(_tc == tc ? "on" : "")" @onclick="() => _tc = tc">@TcLabel(tc.Min, tc.Inc)</button>
+                }
+            </div>
+        </div>
+
+        <div class="field">
+            <span>Գույն</span>
+            <div class="chips">
+                <button class="chip @(_color == "w" ? "on" : "")" @onclick='() => _color = "w"'>♔ Սպիտակ</button>
+                <button class="chip @(_color == "r" ? "on" : "")" @onclick='() => _color = "r"'>🎲 Պատահական</button>
+                <button class="chip @(_color == "b" ? "on" : "")" @onclick='() => _color = "b"'>♚ Սև</button>
+            </div>
+        </div>
+
+        <label class="checkline"><input type="checkbox" @bind="_public" /> Ցույց տալ բաց խաղերի ցանկում</label>
+
+        <button class="btn primary" disabled="@(!CanAct)" @onclick="CreateAsync">Ստեղծել խաղ</button>
+    </section>
+
+    <section class="card">
+        <h1>Միանալ</h1>
+        <div class="join">
+            <input maxlength="6" placeholder="Խաղի կոդ" @bind="_code" @bind:event="oninput" style="text-transform:uppercase" />
+            <button class="btn" disabled="@(!CanAct || _code.Trim().Length != 6)" @onclick="() => JoinAsync(_code)">Միանալ</button>
+        </div>
+
+        <h2>Բաց խաղեր</h2>
+        @if (_open.Count == 0)
+        {
+            <p class="muted">Հիմա բաց խաղ չկա։ Ստեղծիր քոնը։</p>
+        }
+        else
+        {
+            <ul class="open-list">
+                @foreach (var g in _open)
+                {
+                    <li>
+                        <span>@(g.HostColor == "w" ? "♔" : "♚") <b>@g.HostName</b></span>
+                        <span class="muted">@TcLabel(g.InitialMinutes, g.IncrementSeconds)</span>
+                        <button class="btn small" disabled="@(!CanAct)" @onclick="() => JoinAsync(g.Code)">Խաղալ</button>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+
+    @if (_error is not null)
+    {
+        <p class="error">@_error</p>
+    }
+</div>
+
+@code {
+    private static readonly (int Min, int Inc)[] TimeControls = [(1, 0), (3, 2), (5, 0), (10, 0), (15, 10), (30, 0), (0, 0)];
+
+    private string _name = "";
+    private string _code = "";
+    private string _color = "r";
+    private bool _public = true;
+    private (int Min, int Inc) _tc = (5, 0);
+    private List<OpenGame> _open = [];
+    private string? _error;
+    private bool _busy;
+
+    private bool CanAct => !_busy && Hub.State == HubConnectionState.Connected && _name.Trim().Length > 0;
+
+    public static string TcLabel(int min, int inc) => min == 0 ? "∞ Առանց ժամի" : $"{min}+{inc}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Hub.LobbyChanged += OnLobbyChanged;
+        Hub.ConnectionChanged += OnConnectionChanged;
+        await Hub.EnsureStartedAsync();
+        _name = Hub.Name;
+        await RefreshAsync();
+    }
+
+    private void OnLobbyChanged() => InvokeAsync(RefreshAsync);
+    private void OnConnectionChanged() => InvokeAsync(RefreshAsync);
+
+    private async Task RefreshAsync()
+    {
+        if (Hub.State == HubConnectionState.Connected)
+        {
+            try { _open = await Hub.GetOpenGames(); } catch { /* transient */ }
+        }
+        StateHasChanged();
+    }
+
+    private async Task CreateAsync()
+    {
+        await RunAsync(async () =>
+        {
+            await Hub.SetNameAsync(_name);
+            var r = await Hub.CreateGame(_tc.Min, _tc.Inc, _color, _public);
+            if (r.Ok) Nav.NavigateTo($"game/{r.Snapshot!.Code}");
+            else _error = r.Error;
+        });
+    }
+
+    private async Task JoinAsync(string code)
+    {
+        await RunAsync(async () =>
+        {
+            await Hub.SetNameAsync(_name);
+            Nav.NavigateTo($"game/{code.Trim().ToUpperInvariant()}");
+        });
+    }
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        _busy = true;
+        _error = null;
+        try { await action(); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        Hub.LobbyChanged -= OnLobbyChanged;
+        Hub.ConnectionChanged -= OnConnectionChanged;
+    }
+}

@@ -1,0 +1,134 @@
+@* Interactive board: click-click or drag & drop, legal-move hints, promotion picker.
+   Legal moves come from the same ChessGame.Logic engine the server uses. *@
+
+<div class="board">
+    @for (int r = 0; r < 8; r++)
+    {
+        for (int c = 0; c < 8; c++)
+        {
+            var sq = Flipped ? new Coordinate(7 - r, 7 - c) : new Coordinate(r, c);
+            var piece = State.Board[sq];
+            bool target = _targets.Any(m => m.To == sq);
+            <div class="sq @(sq.IsLightSquare ? "light" : "dark") @SquareClass(sq, piece)"
+                 @onclick="() => ClickAsync(sq)"
+                 @ondragover:preventDefault
+                 @ondrop="() => DropAsync(sq)">
+                @if (c == 0) { <span class="coord rank">@(8 - sq.Row)</span> }
+                @if (r == 7) { <span class="coord file">@((char)('a' + sq.Col))</span> }
+                @if (piece is not null)
+                {
+                    <span class="pc @(piece.IsWhite ? "w" : "b")"
+                          draggable="@(CanMove(piece) ? "true" : "false")"
+                          @ondragstart="() => Select(sq)">@Glyph(piece.Type)</span>
+                }
+                @if (target)
+                {
+                    <i class="@(piece is null ? "dot" : "ring")"></i>
+                }
+            </div>
+        }
+    }
+
+    @if (_promotion is { } p)
+    {
+        <div class="promo" @onclick="() => _promotion = null">
+            <div class="promo-box" @onclick:stopPropagation>
+                @foreach (var t in new[] { PieceType.Queen, PieceType.Rook, PieceType.Bishop, PieceType.Knight })
+                {
+                    <button class="pc @(State.WhiteToMove ? "w" : "b")" @onclick="() => PromoteAsync(p.From, p.To, t)">@Glyph(t)</button>
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public GameState State { get; set; } = null!;
+    [Parameter] public bool Flipped { get; set; }
+    /// <summary>Color the local player may move ("w"/"b"), null = view only.</summary>
+    [Parameter] public string? MyColor { get; set; }
+    [Parameter] public bool Enabled { get; set; }
+    [Parameter] public string? LastMoveUci { get; set; }
+    [Parameter] public EventCallback<string> OnMove { get; set; }
+
+    private Coordinate? _selected;
+    private List<Move> _targets = [];
+    private (Coordinate From, Coordinate To)? _promotion;
+    private GameState? _lastState;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(State, _lastState))
+        {
+            _lastState = State;
+            ClearSelection();
+            _promotion = null;
+        }
+    }
+
+    private bool MyTurn => Enabled && MyColor is not null && (MyColor == "w") == State.WhiteToMove && !State.IsGameOver;
+    private bool CanMove(Piece p) => MyTurn && p.IsWhite == State.WhiteToMove;
+
+    private string SquareClass(Coordinate sq, Piece? piece)
+    {
+        var cls = "";
+        if (_selected == sq) cls += " sel";
+        if (LastMoveUci is { Length: >= 4 } u && (u[..2] == sq.ToChessNotation() || u[2..4] == sq.ToChessNotation())) cls += " last";
+        if (piece is { Type: PieceType.King } k && k.IsWhite == State.WhiteToMove && State.IsInCheck) cls += " check";
+        if (piece is not null && CanMove(piece)) cls += " mine";
+        return cls;
+    }
+
+    private void Select(Coordinate sq)
+    {
+        if (State.Board[sq] is { } p && CanMove(p))
+        {
+            _selected = sq;
+            _targets = State.GetLegalMovesFrom(sq);
+        }
+    }
+
+    private void ClearSelection()
+    {
+        _selected = null;
+        _targets = [];
+    }
+
+    private async Task ClickAsync(Coordinate sq)
+    {
+        if (_selected is { } from && _targets.Any(m => m.To == sq))
+        {
+            await TryMoveAsync(from, sq);
+            return;
+        }
+        if (_selected == sq) { ClearSelection(); return; }
+        ClearSelection();
+        Select(sq);
+    }
+
+    private async Task DropAsync(Coordinate sq)
+    {
+        if (_selected is { } from && from != sq && _targets.Any(m => m.To == sq))
+            await TryMoveAsync(from, sq);
+    }
+
+    private async Task TryMoveAsync(Coordinate from, Coordinate to)
+    {
+        var moves = _targets.Where(m => m.To == to).ToList();
+        ClearSelection();
+        if (moves.Any(m => m.Promotion is not null))
+        {
+            _promotion = (from, to);
+            return;
+        }
+        await OnMove.InvokeAsync(moves[0].ToUci());
+    }
+
+    private async Task PromoteAsync(Coordinate from, Coordinate to, PieceType type)
+    {
+        _promotion = null;
+        await OnMove.InvokeAsync(new Move(from, to, type).ToUci());
+    }
+
+    private static MarkupString Glyph(PieceType t) => PieceSvg.Get(t);
+}

@@ -1,0 +1,34 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject ChessHubClient Hub
+
+<header class="topbar">
+    <a class="brand" href="">♞ Շախմատ</a>
+    <span class="conn @ConnClass" title="Կապը սերվերի հետ">@ConnText</span>
+</header>
+
+<main class="container">
+    @Body
+</main>
+
+@code {
+    protected override void OnInitialized() => Hub.ConnectionChanged += Refresh;
+
+    private void Refresh() => InvokeAsync(StateHasChanged);
+
+    private string ConnClass => Hub.State switch
+    {
+        HubConnectionState.Connected => "ok",
+        HubConnectionState.Disconnected => "bad",
+        _ => "warn"
+    };
+
+    private string ConnText => Hub.State switch
+    {
+        HubConnectionState.Connected => "Առցանց",
+        HubConnectionState.Disconnected => "Անջատված",
+        _ => "Միանում է…"
+    };
+
+    public void Dispose() => Hub.ConnectionChanged -= Refresh;
+}
