@@ -1,4 +1,4 @@
-using ChessGame.Logic.Contracts;
+using ChessGame.Contracts;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.JSInterop;
@@ -74,9 +74,10 @@ public sealed class ChessHubClient(NavigationManager nav, IJSRuntime js) : IAsyn
         await Set("chess.name", Name);
     }
 
-    public async Task<JoinResult> CreateGame(int minutes, int increment, string color, bool isPublic)
+    public async Task<JoinResult> CreateGame(int minutes, int increment, PlayerColor? color, bool isPublic)
     {
-        var r = await Hub.InvokeAsync<JoinResult>("CreateGame", PlayerId, Name, minutes, increment, color, isPublic);
+        var request = new CreateGameRequest(PlayerId, Name, minutes, increment, color, isPublic);
+        var r = await Hub.InvokeAsync<JoinResult>("CreateGame", request);
         if (r.Ok) CurrentGame = r.Snapshot!.Code;
         return r;
     }
@@ -95,23 +96,23 @@ public sealed class ChessHubClient(NavigationManager nav, IJSRuntime js) : IAsyn
         CurrentGame = null;
     }
 
-    public Task<string?> MakeMove(string uci) => Call("MakeMove", uci);
-    public Task<string?> Resign() => Call("Resign");
-    public Task<string?> OfferDraw() => Call("OfferDraw");
-    public Task<string?> DeclineDraw() => Call("DeclineDraw");
-    public Task<string?> Rematch() => Call("Rematch");
+    public Task<GameError?> MakeMove(string uci) => Call("MakeMove", uci);
+    public Task<GameError?> Resign() => Call("Resign");
+    public Task<GameError?> OfferDraw() => Call("OfferDraw");
+    public Task<GameError?> DeclineDraw() => Call("DeclineDraw");
+    public Task<GameError?> Rematch() => Call("Rematch");
     public Task<List<OpenGame>> GetOpenGames() => Hub.InvokeAsync<List<OpenGame>>("GetOpenGames");
 
-    private async Task<string?> Call(string method, params object?[] extra)
+    private async Task<GameError?> Call(string method, params object?[] extra)
     {
-        if (State != HubConnectionState.Connected) return "Կապ չկա սերվերի հետ։";
+        if (State != HubConnectionState.Connected) return GameError.NotConnected;
         try
         {
-            return await Hub.InvokeCoreAsync<string?>(method, [CurrentGame, .. extra]);
+            return await Hub.InvokeCoreAsync<GameError?>(method, [CurrentGame, .. extra]);
         }
-        catch (Exception ex)
+        catch
         {
-            return "Սերվերի սխալ՝ " + ex.Message;
+            return GameError.ServerError;
         }
     }
 

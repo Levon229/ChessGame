@@ -14,7 +14,7 @@ builder.Services.AddSignalR(o =>
 });
 
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<GameManager>();
+builder.Services.AddSingleton<GameStore>();
 builder.Services.AddHostedService<GameMonitor>();
 
 var app = builder.Build();

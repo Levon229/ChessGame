@@ -1,212 +1,95 @@
-using System.Text.RegularExpressions;
-using ChessGame.Logic.Contracts;
+using ChessGame.Contracts;
+using ChessGame.Logic.Models;
 using ChessGame.Server.Game;
 using Microsoft.AspNetCore.SignalR;
 
 namespace ChessGame.Server.Hubs;
 
 /// <summary>
-/// Real-time API. The server is authoritative: every move is re-validated by ChessGame.Logic,
-/// clocks are measured here, and players are identified by a secret per-browser token.
+/// Thin SignalR adapter: validates input, calls the room and broadcasts the new state.
+/// Game rules live in <see cref="GameRoom"/> and ChessGame.Logic.
 /// </summary>
-public sealed partial class GameHub(GameManager games) : Hub<IChessClient>
+public sealed class GameHub(GameStore store, TimeProvider clock) : Hub<IChessClient>
 {
-    [GeneratedRegex("^[A-Z2-9]{6}$")] private static partial Regex CodeRegex();
-    [GeneratedRegex("^[a-h][1-8][a-h][1-8][qrbn]?$")] private static partial Regex UciRegex();
+    private DateTimeOffset Now => clock.GetUtcNow();
 
-    private static readonly int[] AllowedMinutes = [0, 1, 3, 5, 10, 15, 30, 60];
-
-    public async Task<JoinResult> CreateGame(string playerId, string name, int minutes, int increment, string color, bool isPublic)
+    public async Task<JoinResult> CreateGame(CreateGameRequest request)
     {
-        if (!Guid.TryParse(playerId, out _)) return Fail("Սխալ նույնացուցիչ։");
-        if (!AllowedMinutes.Contains(minutes)) return Fail("Անթույլատրելի ժամանակ։");
-        if (increment is < 0 or > 30 || (minutes == 0 && increment != 0)) return Fail("Անթույլատրելի հավելում։");
+        var timeControl = new TimeControl(request.Minutes, request.IncrementSeconds);
+        if (!InputValidator.IsPlayerId(request.PlayerId) || !InputValidator.IsTimeControl(timeControl))
+            return JoinResult.Fail(GameError.InvalidInput);
 
-        bool white = color switch { "w" => true, "b" => false, _ => Random.Shared.Next(2) == 0 };
-
-        var room = games.Create(minutes, increment, isPublic);
-        JoinResult result;
-        lock (room)
-        {
-            var seat = new Seat(playerId, CleanName(name)) { ConnectionId = Context.ConnectionId };
-            if (white) room.White = seat; else room.Black = seat;
-            result = new JoinResult(true, null, white ? "w" : "b", room.ToSnapshot(games.Now));
-        }
+        var color = request.Color?.ToDomain() ?? (Random.Shared.Next(2) == 0 ? PieceColor.White : PieceColor.Black);
+        var room = store.Create(timeControl, request.IsPublic, Now);
+        room.TakeSeat(request.PlayerId, InputValidator.CleanName(request.Name), Context.ConnectionId, color, Now);
 
         await Groups.AddToGroupAsync(Context.ConnectionId, room.Code);
-        if (isPublic) await Clients.All.LobbyChanged();
-        return result;
+        if (room.IsOpen) await Clients.All.LobbyChanged();
+        return new JoinResult(null, color.ToContract(), room.ToSnapshot(Now));
     }
 
-    /// <summary>Join as a player (free seat), reconnect (same token) or watch (game full).</summary>
+    /// <summary>Join as a player (free seat), reconnect (same player id) or watch (game full).</summary>
     public async Task<JoinResult> JoinGame(string code, string playerId, string name)
     {
-        code = (code ?? "").Trim().ToUpperInvariant();
-        if (!CodeRegex().IsMatch(code)) return Fail("Խաղի կոդը պետք է լինի 6 նիշ։");
-        if (!Guid.TryParse(playerId, out _)) return Fail("Սխալ նույնացուցիչ։");
-        if (games.Find(code) is not { } room) return Fail("Այդպիսի խաղ չկա կամ արդեն փակվել է։");
+        if (!InputValidator.IsCode(code) || !InputValidator.IsPlayerId(playerId))
+            return JoinResult.Fail(GameError.InvalidInput);
+        if (store.Find(code) is not { } room)
+            return JoinResult.Fail(GameError.GameNotFound);
 
-        string? color;
-        bool lobbyChanged = false;
-        GameSnapshot snapshot;
-        lock (room)
-        {
-            var now = games.Now;
-            Seat? seat = room.White?.PlayerId == playerId ? room.White
-                       : room.Black?.PlayerId == playerId ? room.Black : null;
-
-            if (seat is null && room.Phase == GamePhase.Waiting)
-            {
-                seat = new Seat(playerId, CleanName(name));
-                if (room.White is null) room.White = seat; else room.Black = seat;
-                room.Phase = GamePhase.Playing;
-                room.TurnStartedAt = now;
-                lobbyChanged = room.IsPublic;
-            }
-
-            if (seat is not null)
-            {
-                seat.ConnectionId = Context.ConnectionId;
-                seat.DisconnectedAt = null;
-                room.Spectators.Remove(Context.ConnectionId);
-                color = room.IsWhite(seat) ? "w" : "b";
-            }
-            else
-            {
-                room.Spectators.Add(Context.ConnectionId);
-                color = null;
-            }
-
-            room.LastActivity = now;
-            snapshot = room.ToSnapshot(now);
-        }
+        bool wasOpen = room.IsOpen;
+        var color = room.Join(playerId, InputValidator.CleanName(name), Context.ConnectionId, Now);
+        var snapshot = room.ToSnapshot(Now);
 
         await Groups.AddToGroupAsync(Context.ConnectionId, room.Code);
         await Clients.OthersInGroup(room.Code).GameUpdated(snapshot);
-        if (lobbyChanged) await Clients.All.LobbyChanged();
-        return new JoinResult(true, null, color, snapshot);
+        if (wasOpen != room.IsOpen) await Clients.All.LobbyChanged();
+        return new JoinResult(null, color?.ToContract(), snapshot);
     }
 
-    public Task<string?> MakeMove(string code, string uci)
-    {
-        if (uci is null || !UciRegex().IsMatch(uci)) return Task.FromResult<string?>("Քայլի սխալ ձևաչափ։");
-        return Act(code, (room, seat) => games.Move(room, seat, uci));
-    }
+    public Task<GameError?> MakeMove(string code, string uci) =>
+        InputValidator.IsUci(uci)
+            ? Run(code, room => room.Move(Context.ConnectionId, uci, Now))
+            : Task.FromResult<GameError?>(GameError.InvalidInput);
 
-    public Task<string?> Resign(string code) => Act(code, (room, seat) =>
-    {
-        if (room.Phase != GamePhase.Playing) return "Խաղը չի ընթանում։";
-        room.StopClock(games.Now);
-        room.Finish(!room.IsWhite(seat), $"{seat.Name}-ը հանձնվեց");
-        return null;
-    });
+    public Task<GameError?> Resign(string code) => Run(code, room => room.Resign(Context.ConnectionId, Now));
+    public Task<GameError?> OfferDraw(string code) => Run(code, room => room.OfferDraw(Context.ConnectionId, Now));
+    public Task<GameError?> DeclineDraw(string code) => Run(code, room => room.DeclineDraw(Context.ConnectionId, Now));
+    public Task<GameError?> Rematch(string code) => Run(code, room => room.RequestRematch(Context.ConnectionId, Now));
 
-    /// <summary>Offers a draw, or accepts the opponent's pending offer.</summary>
-    public Task<string?> OfferDraw(string code) => Act(code, (room, seat) =>
-    {
-        if (room.Phase != GamePhase.Playing) return "Խաղը չի ընթանում։";
-        bool white = room.IsWhite(seat);
-        if (room.DrawOfferedByWhite == !white)
-        {
-            room.StopClock(games.Now);
-            room.Finish(null, "Համաձայնեցված ոչ-ոքի");
-        }
-        else
-        {
-            room.DrawOfferedByWhite = white;
-        }
-        return null;
-    });
-
-    public Task<string?> DeclineDraw(string code) => Act(code, (room, seat) =>
-    {
-        if (room.DrawOfferedByWhite == !room.IsWhite(seat)) room.DrawOfferedByWhite = null;
-        return null;
-    });
-
-    /// <summary>Both players ask → the same room restarts with colors swapped.</summary>
-    public Task<string?> Rematch(string code) => Act(code, (room, seat) =>
-    {
-        if (room.Phase != GamePhase.Finished) return "Խաղը դեռ չի ավարտվել։";
-        if (room.White is null || room.Black is null) return "Հակառակորդ չկա։";
-        bool white = room.IsWhite(seat);
-        if (room.RematchOfferedByWhite == !white)
-        {
-            (room.White, room.Black) = (room.Black, room.White);
-            room.Reset();
-            room.TurnStartedAt = games.Now;
-        }
-        else
-        {
-            room.RematchOfferedByWhite = white;
-        }
-        return null;
-    });
-
-    public Task<List<OpenGame>> GetOpenGames() => Task.FromResult(games.OpenGames());
+    public List<OpenGame> GetOpenGames() => store.OpenGames();
 
     public async Task LeaveGame(string code)
     {
-        if (games.Find(code) is { } room)
+        if (InputValidator.IsCode(code) && store.Find(code) is { } room)
         {
             await Groups.RemoveFromGroupAsync(Context.ConnectionId, room.Code);
-            await Detach(room);
+            await Leave(room);
         }
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        foreach (var room in games.RoomsOf(Context.ConnectionId).ToList())
-            await Detach(room);
+        foreach (var room in store.WithConnection(Context.ConnectionId).ToList())
+            await Leave(room);
         await base.OnDisconnectedAsync(exception);
     }
 
-    // ---------------- helpers ----------------
-
-    /// <summary>Runs a player action under the room lock and broadcasts the new state on success.</summary>
-    private async Task<string?> Act(string code, Func<GameRoom, Seat, string?> action)
+    private async Task<GameError?> Run(string code, Func<GameRoom, GameError?> action)
     {
-        if (games.Find(code) is not { } room) return "Խաղը չի գտնվել։";
+        if (!InputValidator.IsCode(code)) return GameError.InvalidInput;
+        if (store.Find(code) is not { } room) return GameError.GameNotFound;
 
-        GameSnapshot snapshot;
-        lock (room)
-        {
-            if (room.SeatOf(Context.ConnectionId) is not { } seat) return "Դու այս խաղում խաղացող չես։";
-            string? error = action(room, seat);
-            if (error is not null) return error;
-            room.LastActivity = games.Now;
-            snapshot = room.ToSnapshot(games.Now);
-        }
-
-        await Clients.Group(room.Code).GameUpdated(snapshot);
-        return null;
+        var error = action(room);
+        if (error is null)
+            await Clients.Group(room.Code).GameUpdated(room.ToSnapshot(Now));
+        return error;
     }
 
-    private async Task Detach(GameRoom room)
+    private async Task Leave(GameRoom room)
     {
-        GameSnapshot snapshot;
-        bool lobbyChanged;
-        lock (room)
-        {
-            room.Spectators.Remove(Context.ConnectionId);
-            if (room.SeatOf(Context.ConnectionId) is { } seat)
-            {
-                seat.ConnectionId = null;
-                seat.DisconnectedAt = games.Now;
-            }
-            lobbyChanged = room.IsPublic && room.Phase == GamePhase.Waiting;
-            snapshot = room.ToSnapshot(games.Now);
-        }
-        await Clients.Group(room.Code).GameUpdated(snapshot);
-        if (lobbyChanged) await Clients.All.LobbyChanged();
+        bool wasOpen = room.IsOpen;
+        if (!room.Leave(Context.ConnectionId, Now)) return;
+        await Clients.Group(room.Code).GameUpdated(room.ToSnapshot(Now));
+        if (wasOpen != room.IsOpen) await Clients.All.LobbyChanged();
     }
-
-    private static string CleanName(string? name)
-    {
-        var clean = new string((name ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim();
-        if (clean.Length > 20) clean = clean[..20];
-        return clean.Length == 0 ? "Անանուն" : clean;
-    }
-
-    private static JoinResult Fail(string error) => new(false, error, null, null);
 }

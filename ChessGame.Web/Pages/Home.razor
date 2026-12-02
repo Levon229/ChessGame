@@ -27,9 +27,9 @@
         <div class="field">
             <span>Գույն</span>
             <div class="chips">
-                <button class="chip @(_color == "w" ? "on" : "")" @onclick='() => _color = "w"'>♔ Սպիտակ</button>
-                <button class="chip @(_color == "r" ? "on" : "")" @onclick='() => _color = "r"'>🎲 Պատահական</button>
-                <button class="chip @(_color == "b" ? "on" : "")" @onclick='() => _color = "b"'>♚ Սև</button>
+                <button class="chip @(_color == PlayerColor.White ? "on" : "")" @onclick="() => _color = PlayerColor.White">♔ Սպիտակ</button>
+                <button class="chip @(_color is null ? "on" : "")" @onclick="() => _color = null">🎲 Պատահական</button>
+                <button class="chip @(_color == PlayerColor.Black ? "on" : "")" @onclick="() => _color = PlayerColor.Black">♚ Սև</button>
             </div>
         </div>
 
@@ -56,7 +56,7 @@
                 @foreach (var g in _open)
                 {
                     <li>
-                        <span>@(g.HostColor == "w" ? "♔" : "♚") <b>@g.HostName</b></span>
+                        <span>@(g.HostColor == PlayerColor.White ? "♔" : "♚") <b>@g.HostName</b></span>
                         <span class="muted">@TcLabel(g.InitialMinutes, g.IncrementSeconds)</span>
                         <button class="btn small" disabled="@(!CanAct)" @onclick="() => JoinAsync(g.Code)">Խաղալ</button>
                     </li>
@@ -76,7 +76,7 @@
 
     private string _name = "";
     private string _code = "";
-    private string _color = "r";
+    private PlayerColor? _color; // null = random
     private bool _public = true;
     private (int Min, int Inc) _tc = (5, 0);
     private List<OpenGame> _open = [];
@@ -85,7 +85,7 @@
 
     private bool CanAct => !_busy && Hub.State == HubConnectionState.Connected && _name.Trim().Length > 0;
 
-    public static string TcLabel(int min, int inc) => min == 0 ? "∞ Առանց ժամի" : $"{min}+{inc}";
+    private static string TcLabel(int min, int inc) => Texts.TimeControl(min, inc);
 
     protected override async Task OnInitializedAsync()
     {
@@ -115,7 +115,7 @@
             await Hub.SetNameAsync(_name);
             var r = await Hub.CreateGame(_tc.Min, _tc.Inc, _color, _public);
             if (r.Ok) Nav.NavigateTo($"game/{r.Snapshot!.Code}");
-            else _error = r.Error;
+            else _error = Texts.Error(r.Error!.Value);
         });
     }
 

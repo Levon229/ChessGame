@@ -17,7 +17,7 @@
                 @if (r == 7) { <span class="coord file">@((char)('a' + sq.Col))</span> }
                 @if (piece is not null)
                 {
-                    <span class="pc @(piece.IsWhite ? "w" : "b")"
+                    <span class="pc @(piece.Color == PieceColor.White ? "w" : "b")"
                           draggable="@(CanMove(piece) ? "true" : "false")"
                           @ondragstart="() => Select(sq)">@Glyph(piece.Type)</span>
                 }
@@ -35,7 +35,7 @@
             <div class="promo-box" @onclick:stopPropagation>
                 @foreach (var t in new[] { PieceType.Queen, PieceType.Rook, PieceType.Bishop, PieceType.Knight })
                 {
-                    <button class="pc @(State.WhiteToMove ? "w" : "b")" @onclick="() => PromoteAsync(p.From, p.To, t)">@Glyph(t)</button>
+                    <button class="pc @(State.SideToMove == PieceColor.White ? "w" : "b")" @onclick="() => PromoteAsync(p.From, p.To, t)">@Glyph(t)</button>
                 }
             </div>
         </div>
@@ -45,8 +45,8 @@
 @code {
     [Parameter, EditorRequired] public GameState State { get; set; } = null!;
     [Parameter] public bool Flipped { get; set; }
-    /// <summary>Color the local player may move ("w"/"b"), null = view only.</summary>
-    [Parameter] public string? MyColor { get; set; }
+    /// <summary>Color the local player may move; null = view only.</summary>
+    [Parameter] public PieceColor? MyColor { get; set; }
     [Parameter] public bool Enabled { get; set; }
     [Parameter] public string? LastMoveUci { get; set; }
     [Parameter] public EventCallback<string> OnMove { get; set; }
@@ -66,15 +66,15 @@
         }
     }
 
-    private bool MyTurn => Enabled && MyColor is not null && (MyColor == "w") == State.WhiteToMove && !State.IsGameOver;
-    private bool CanMove(Piece p) => MyTurn && p.IsWhite == State.WhiteToMove;
+    private bool MyTurn => Enabled && MyColor == State.SideToMove && !State.IsGameOver;
+    private bool CanMove(Piece p) => MyTurn && p.Color == State.SideToMove;
 
     private string SquareClass(Coordinate sq, Piece? piece)
     {
         var cls = "";
         if (_selected == sq) cls += " sel";
         if (LastMoveUci is { Length: >= 4 } u && (u[..2] == sq.ToChessNotation() || u[2..4] == sq.ToChessNotation())) cls += " last";
-        if (piece is { Type: PieceType.King } k && k.IsWhite == State.WhiteToMove && State.IsInCheck) cls += " check";
+        if (piece is { Type: PieceType.King } k && k.Color == State.SideToMove && State.IsInCheck) cls += " check";
         if (piece is not null && CanMove(piece)) cls += " mine";
         return cls;
     }

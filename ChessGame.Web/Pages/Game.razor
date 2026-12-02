@@ -1,5 +1,5 @@
 @page "/game/{Code}"
-@implements IAsyncDisposable
+@implements IDisposable
 @inject ChessHubClient Hub
 @inject NavigationManager Nav
 @inject IJSRuntime JS
@@ -34,13 +34,13 @@ else if (_snap is null)
 else
 {
     var s = _snap;
-    bool flipped = _flipped ^ (_color == "b");
+    bool flipped = _flipped ^ (_color == PlayerColor.Black);
     <div class="game">
         <div class="board-col">
-            @PlayerBar(flipped)
-            <ChessBoard State="_state" Flipped="flipped" MyColor="@_color" Enabled="@(s.Phase == GamePhase.Playing && !_sending)"
+            @PlayerBar(flipped ? PlayerColor.White : PlayerColor.Black)
+            <ChessBoard State="_state" Flipped="flipped" MyColor="@_color?.ToPiece()" Enabled="@(s.Phase == GamePhase.Playing && !_sending)"
                         LastMoveUci="@s.LastMoveUci" OnMove="MoveAsync" />
-            @PlayerBar(!flipped)
+            @PlayerBar(flipped ? PlayerColor.Black : PlayerColor.White)
         </div>
 
         <aside class="side card">
@@ -71,7 +71,7 @@ else
             <div class="actions">
                 @if (IsPlayer && s.Phase == GamePhase.Playing)
                 {
-                    @if (OpponentOfferedDraw)
+                    @if (OfferedBy(s.DrawOfferedBy) == Offer.Opponent)
                     {
                         <div class="offer">
                             Հակառակորդն առաջարկում է ոչ-ոքի
@@ -81,14 +81,16 @@ else
                     }
                     else
                     {
-                        <button class="btn" disabled="@IOfferedDraw" @onclick="() => Do(Hub.OfferDraw)">@(IOfferedDraw ? "Ոչ-ոքին առաջարկված է" : "½ Ոչ-ոքի")</button>
+                        bool offered = OfferedBy(s.DrawOfferedBy) == Offer.Me;
+                        <button class="btn" disabled="@offered" @onclick="() => Do(Hub.OfferDraw)">@(offered ? "Ոչ-ոքին առաջարկված է" : "½ Ոչ-ոքի")</button>
                     }
                     <button class="btn danger" @onclick="ResignAsync">@(_confirmResign ? "Համոզվա՞ծ ես" : "⚑ Հանձնվել")</button>
                 }
                 @if (IsPlayer && s.Phase == GamePhase.Finished && s.White is not null && s.Black is not null)
                 {
-                    <button class="btn primary" disabled="@IOfferedRematch" @onclick="() => Do(Hub.Rematch)">
-                        @(IOfferedRematch ? "Սպասում ենք…" : OpponentOfferedRematch ? "Ընդունել ռևանշը" : "↻ Ռևանշ")
+                    var rematch = OfferedBy(s.RematchOfferedBy);
+                    <button class="btn primary" disabled="@(rematch == Offer.Me)" @onclick="() => Do(Hub.Rematch)">
+                        @(rematch == Offer.Me ? "Սպասում ենք…" : rematch == Offer.Opponent ? "Ընդունել ռևանշը" : "↻ Ռևանշ")
                     </button>
                 }
                 <button class="btn" @onclick="() => _flipped = !_flipped">⇅ Շրջել</button>
@@ -100,27 +102,24 @@ else
 }
 
 @code {
+    private enum Offer { None, Me, Opponent }
+
     [Parameter] public string Code { get; set; } = "";
 
     private GameSnapshot? _snap;
     private GameState _state = GameState.NewGame();
-    private string? _color;           // "w", "b" or null (spectator)
+    private PlayerColor? _color;      // null = spectator
     private string? _error;
     private string _name = "";
     private bool _needName, _flipped, _sending, _confirmResign, _copied;
     private DateTime _receivedAt;
-    private CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _cts = new();
 
     private bool IsPlayer => _color is not null;
-    private bool SnapWhiteToMove => _snap?.Fen.Contains(" w ") == true;
-    private bool? MeWhite => _color is null ? null : _color == "w";
-    private bool IOfferedDraw => _snap?.DrawOfferedByWhite is { } w && w == MeWhite;
-    private bool OpponentOfferedDraw => _snap?.DrawOfferedByWhite is { } w && MeWhite is not null && w != MeWhite;
-    private bool IOfferedRematch => _snap?.RematchOfferedByWhite is { } w && w == MeWhite;
-    private bool OpponentOfferedRematch => _snap?.RematchOfferedByWhite is { } w && MeWhite is not null && w != MeWhite;
+    private bool MyTurn => _snap?.Phase == GamePhase.Playing && _color == _snap.SideToMove;
+    private Offer OfferedBy(PlayerColor? by) => by is null || _color is null ? Offer.None : by == _color ? Offer.Me : Offer.Opponent;
 
-    private string Title => _snap?.Phase == GamePhase.Playing && IsPlayer && (_color == "w") == _state.WhiteToMove
-        ? "● Քո քայլն է — Շախմատ" : $"Խաղ {Code} — Շախմատ";
+    private string Title => MyTurn ? "● Քո քայլն է — Շախմատ" : $"Խաղ {Code} — Շախմատ";
 
     protected override async Task OnInitializedAsync()
     {
@@ -138,19 +137,13 @@ else
         if (_name.Trim().Length == 0) return;
         if (_name != Hub.Name) await Hub.SetNameAsync(_name);
         _needName = false;
-        try
-        {
-            Apply(await Hub.JoinGame(Code));
-        }
-        catch (Exception ex)
-        {
-            _error = "Չհաջողվեց միանալ՝ " + ex.Message;
-        }
+        try { Apply(await Hub.JoinGame(Code)); }
+        catch { _error = Texts.Error(GameError.NotConnected); }
     }
 
     private void Apply(JoinResult r)
     {
-        if (!r.Ok) { _error = r.Error; return; }
+        if (!r.Ok) { _error = Texts.Error(r.Error!.Value); return; }
         _color = r.Color;
         Apply(r.Snapshot!);
     }
@@ -172,9 +165,10 @@ else
             Apply(await Hub.JoinGame(Code)); // colors were swapped: ask the server which side we are now
         StateHasChanged();
     });
+
     private void OnRejoined(JoinResult r) => InvokeAsync(() => { Apply(r); StateHasChanged(); });
 
-    /// <summary>Optimistic: show the move instantly, the server's snapshot confirms or reverts it.</summary>
+    /// <summary>Optimistic: show the move instantly; the server's snapshot confirms it, an error reverts it.</summary>
     private async Task MoveAsync(string uci)
     {
         _error = null;
@@ -185,18 +179,19 @@ else
         _sending = true;
         StateHasChanged();
 
-        string? error = await Hub.MakeMove(uci);
+        var error = await Hub.MakeMove(uci);
         _sending = false;
-        if (error is not null)
+        if (error is { } e)
         {
-            _error = error;
+            _error = Texts.Error(e);
             if (ReferenceEquals(_state, optimistic)) _state = before;
         }
     }
 
-    private async Task Do(Func<Task<string?>> action)
+    private async Task Do(Func<Task<GameError?>> action)
     {
-        _error = await action();
+        var error = await action();
+        _error = error is { } e ? Texts.Error(e) : null;
     }
 
     private async Task ResignAsync()
@@ -222,7 +217,7 @@ else
         Nav.NavigateTo("");
     }
 
-    /// <summary>Local clock animation between server updates (server stays the source of truth).</summary>
+    /// <summary>Animates the clock between server updates (the server stays the source of truth).</summary>
     private async Task TickAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
@@ -235,11 +230,11 @@ else
         catch (OperationCanceledException) { }
     }
 
-    private long ClockMs(bool white)
+    private long ClockMs(PlayerColor color)
     {
         var s = _snap!;
-        long ms = white ? s.WhiteMs : s.BlackMs;
-        if (s.ClockRunning && SnapWhiteToMove == white)
+        long ms = color == PlayerColor.White ? s.WhiteMs : s.BlackMs;
+        if (s.ClockRunning && s.SideToMove == color)
             ms -= (long)(DateTime.UtcNow - _receivedAt).TotalMilliseconds;
         return Math.Max(0, ms);
     }
@@ -250,17 +245,19 @@ else
         return ms < 10_000 ? $"{t.Seconds}.{t.Milliseconds / 100}" : $"{(int)t.TotalMinutes}:{t.Seconds:00}";
     }
 
-    private RenderFragment PlayerBar(bool white) => __builder =>
+    private PlayerInfo? PlayerOf(PlayerColor color) => color == PlayerColor.White ? _snap!.White : _snap!.Black;
+
+    private RenderFragment PlayerBar(PlayerColor color) => __builder =>
     {
         var s = _snap!;
-        var p = white ? s.White : s.Black;
-        bool active = s.Phase == GamePhase.Playing && SnapWhiteToMove == white;
-        long ms = s.InitialMinutes > 0 ? ClockMs(white) : 0;
+        var p = PlayerOf(color);
+        bool active = s.Phase == GamePhase.Playing && s.SideToMove == color;
+        long ms = s.InitialMinutes > 0 ? ClockMs(color) : 0;
         <div class="player @(active ? "active" : "")">
-            <span class="pc-dot @(white ? "w" : "b")"></span>
+            <span class="pc-dot @(color == PlayerColor.White ? "w" : "b")"></span>
             <span class="pname">@(p?.Name ?? "Սպասում ենք…")</span>
             @if (p is { Connected: false }) { <span class="badge warn">անջատված</span> }
-            @if (_color == (white ? "w" : "b")) { <span class="badge">դու</span> }
+            @if (_color == color) { <span class="badge">դու</span> }
             @if (s.InitialMinutes > 0)
             {
                 <span class="clock @(active && s.ClockRunning ? "run" : "") @(ms < 20_000 ? "low" : "")">@FormatClock(ms)</span>
@@ -268,12 +265,7 @@ else
         </div>
     };
 
-    private string StatusClass => _snap?.Phase switch
-    {
-        GamePhase.Finished => "over",
-        GamePhase.Playing when IsPlayer && (_color == "w") == _state.WhiteToMove => "turn",
-        _ => ""
-    };
+    private string StatusClass => _snap?.Phase == GamePhase.Finished ? "over" : MyTurn ? "turn" : "";
 
     private string StatusText
     {
@@ -281,26 +273,31 @@ else
         {
             var s = _snap!;
             if (s.Phase == GamePhase.Waiting) return "Սպասում ենք հակառակորդին…";
-            if (s.Phase == GamePhase.Finished)
+            if (s.Phase == GamePhase.Finished && s.Result is { } result)
             {
-                string winner = s.Result switch { "1-0" => "Սպիտակները հաղթեցին", "0-1" => "Սևերը հաղթեցին", _ => "Ոչ-ոքի" };
-                return $"{s.Result} · {winner} · {s.EndReason}";
+                var loser = result switch
+                {
+                    GameResult.WhiteWins => s.Black?.Name,
+                    GameResult.BlackWins => s.White?.Name,
+                    _ => null
+                };
+                return $"{Texts.Result(result)} · {(s.EndReason is { } r ? Texts.Reason(r, loser) : "")}";
             }
 
-            var opponent = _color == "w" ? s.Black : _color == "b" ? s.White : null;
             string check = _state.IsInCheck ? "Շա՛խ։ " : "";
-            string lost = opponent is { Connected: false } ? " (հակառակորդն անջատվել է, 60 վ հետո խաղը կհաղթես)" : "";
-            if (!IsPlayer) return $"{check}Դիտում ես · {(_state.WhiteToMove ? "սպիտակների" : "սևերի")} քայլն է";
-            return check + ((_color == "w") == _state.WhiteToMove ? "Քո քայլն է" : "Հակառակորդի քայլն է") + lost;
+            if (_color is not { } me)
+                return $"{check}Դիտում ես · {(s.SideToMove == PlayerColor.White ? "սպիտակների" : "սևերի")} քայլն է";
+
+            string away = PlayerOf(me.Opposite()) is { Connected: false } ? " (հակառակորդն անջատվել է, 60 վ հետո կհաղթես)" : "";
+            return check + (MyTurn ? "Քո քայլն է" : "Հակառակորդի քայլն է") + away;
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         Hub.GameUpdated -= OnGameUpdated;
         Hub.Rejoined -= OnRejoined;
         _cts.Cancel();
         _cts.Dispose();
-        await Task.CompletedTask;
     }
 }

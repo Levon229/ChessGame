@@ -1,14 +1,13 @@
-using ChessGame.Logic.Contracts;
+using ChessGame.Contracts;
 using ChessGame.Server.Hubs;
 using Microsoft.AspNetCore.SignalR;
 
 namespace ChessGame.Server.Game;
 
 /// <summary>Background ticker: flag falls, abandoned games and cleanup of stale rooms.</summary>
-public sealed class GameMonitor(GameManager games, IHubContext<GameHub, IChessClient> hub, ILogger<GameMonitor> log) : BackgroundService
+public sealed class GameMonitor(GameStore store, TimeProvider clock, IHubContext<GameHub, IChessClient> hub, ILogger<GameMonitor> log)
+    : BackgroundService
 {
-    public static readonly TimeSpan ReconnectGrace = TimeSpan.FromSeconds(60);
-
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
@@ -21,50 +20,19 @@ public sealed class GameMonitor(GameManager games, IHubContext<GameHub, IChessCl
 
     private async Task TickAsync()
     {
-        var now = games.Now;
+        var now = clock.GetUtcNow();
         bool lobbyChanged = false;
 
-        foreach (var room in games.Rooms)
+        foreach (var room in store.All)
         {
-            GameSnapshot? changed = null;
-            lock (room)
+            if (room.CheckTimeouts(now))
+                await hub.Clients.Group(room.Code).GameUpdated(room.ToSnapshot(now));
+
+            if (room.IsStale(now))
             {
-                if (room.Phase == GamePhase.Playing)
-                {
-                    bool ended = games.CheckFlag(room, now);
-                    foreach (var seat in new[] { room.White, room.Black })
-                    {
-                        if (!ended && seat is { Connected: false, DisconnectedAt: { } at } && now - at > ReconnectGrace)
-                        {
-                            room.StopClock(now);
-                            room.Finish(!room.IsWhite(seat), $"{seat.Name}-ը լքեց խաղը");
-                            ended = true;
-                        }
-                    }
-                    if (ended)
-                    {
-                        room.LastActivity = now;
-                        changed = room.ToSnapshot(now);
-                    }
-                }
-
-                bool nobodyHere = room.White?.Connected != true && room.Black?.Connected != true && room.Spectators.Count == 0;
-                bool stale = room.Phase switch
-                {
-                    GamePhase.Waiting => nobodyHere && now - room.LastActivity > TimeSpan.FromMinutes(5),
-                    GamePhase.Finished => (nobodyHere && now - room.LastActivity > TimeSpan.FromMinutes(2))
-                                          || now - room.LastActivity > TimeSpan.FromHours(1),
-                    _ => now - room.LastActivity > TimeSpan.FromHours(6)
-                };
-                if (stale)
-                {
-                    games.Remove(room);
-                    lobbyChanged |= room.IsPublic;
-                }
+                lobbyChanged |= room.IsOpen;
+                store.Remove(room);
             }
-
-            if (changed is not null)
-                await hub.Clients.Group(room.Code).GameUpdated(changed);
         }
 
         if (lobbyChanged)

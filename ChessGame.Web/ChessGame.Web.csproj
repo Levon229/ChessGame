@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ChessGame.Logic\ChessGame.Logic.csproj" />
+    <ProjectReference Include="..\ChessGame.Contracts\ChessGame.Contracts.csproj" />
   </ItemGroup>
 
 </Project>
