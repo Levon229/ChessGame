@@ -1,45 +1,32 @@
 ﻿namespace ChessGame.Logic;
 
-public struct Coordinate
+/// <summary>Board square. Row 0 is rank 8 (black's back rank), Col 0 is file "a".</summary>
+public readonly record struct Coordinate(int Row, int Col)
 {
-    public int Row { get; }
-    public int Col { get; }
+    public bool IsOnBoard => Row is >= 0 and < 8 && Col is >= 0 and < 8;
 
-    private Coordinate(int row, int col)
-    {
-        Row = row;
-        Col = col;
-    }
+    public static Coordinate FromRowCol(int row, int col) => new(row, col);
 
-    public static Coordinate FromRowCol(int row, int col)
-    {
-        return new Coordinate(row, col);
-    }
+    public Coordinate Offset(int dRow, int dCol) => new(Row + dRow, Col + dCol);
 
-    public string ToChessNotation()
-    {
-        char colChar = (char)('a' + Col);
-        int rowNumber = 8 - Row;
-        return $"{colChar}{rowNumber}";
-    }
+    public bool IsLightSquare => (Row + Col) % 2 == 0;
 
-    public static bool TryParse(string input, out Coordinate coordinate)
+    public string ToChessNotation() => $"{(char)('a' + Col)}{8 - Row}";
+
+    public override string ToString() => ToChessNotation();
+
+    public static bool TryParse(string? input, out Coordinate coordinate)
     {
         coordinate = default;
-
-        if (string.IsNullOrEmpty(input) || input.Length != 2)
+        if (input is null || input.Length != 2)
             return false;
 
-        char colChar = char.ToLower(input[0]);
-        char rowChar = input[1];
-
-        if (colChar < 'a' || colChar > 'h' || rowChar < '1' || rowChar > '8')
+        char file = char.ToLowerInvariant(input[0]);
+        char rank = input[1];
+        if (file is < 'a' or > 'h' || rank is < '1' or > '8')
             return false;
 
-        int col = colChar - 'a';
-        int row = 8 - (rowChar - '0');
-
-        coordinate = new Coordinate(row, col);
+        coordinate = new Coordinate(8 - (rank - '0'), file - 'a');
         return true;
     }
 }

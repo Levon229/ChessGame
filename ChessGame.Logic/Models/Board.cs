@@ -1,39 +1,84 @@
-﻿namespace ChessGame.Logic.Models;
+namespace ChessGame.Logic.Models;
 
-public class Board
+public sealed class Board
 {
-    private char[,] _cells = new char[8, 8];
+    private readonly Piece?[] _squares = new Piece?[64];
 
-    public Board()
+    public Piece? this[Coordinate c]
     {
-        for (int i = 0; i < 8; i++)
-            for (int j = 0; j < 8; j++)
-                _cells[i, j] = ((i + j) % 2 == 0) ? '#' : '*';
+        get => _squares[c.Row * 8 + c.Col];
+        set => _squares[c.Row * 8 + c.Col] = value;
     }
 
-    public bool IsValid(Coordinate coordinate)
+    public Piece? this[int row, int col]
     {
-        return coordinate.Row >= 0 && coordinate.Row < 8
-            && coordinate.Col >= 0 && coordinate.Col < 8;
+        get => _squares[row * 8 + col];
+        set => _squares[row * 8 + col] = value;
     }
 
-    public bool TrySetPiece(Coordinate coordinate, char piece)
+    public Board Clone()
     {
-        if (!IsValid(coordinate))
-            return false;
-
-        _cells[coordinate.Row, coordinate.Col] = piece;
-        return true;
+        var copy = new Board();
+        Array.Copy(_squares, copy._squares, 64);
+        return copy;
     }
 
-    public bool ClearCell(Coordinate coordinate)
+    public IEnumerable<(Coordinate Square, Piece Piece)> Pieces()
     {
-        if (!IsValid(coordinate))
-            return false;
-
-        _cells[coordinate.Row, coordinate.Col] = ((coordinate.Row + coordinate.Col) % 2 == 0) ? '#' : '*';
-        return true;
+        for (int i = 0; i < 64; i++)
+            if (_squares[i] is { } p)
+                yield return (new Coordinate(i / 8, i % 8), p);
     }
 
-    public char[,] GetCells() => _cells;
+    public Coordinate? FindKing(bool isWhite)
+    {
+        for (int i = 0; i < 64; i++)
+            if (_squares[i] is { Type: PieceType.King } k && k.IsWhite == isWhite)
+                return new Coordinate(i / 8, i % 8);
+        return null;
+    }
+
+    public bool IsKingInCheck(bool isWhiteKing) =>
+        FindKing(isWhiteKing) is { } king && IsSquareAttacked(king, !isWhiteKing);
+
+    /// <summary>Is <paramref name="square"/> attacked by any piece of the given color?</summary>
+    public bool IsSquareAttacked(Coordinate square, bool byWhite)
+    {
+        bool Is(Coordinate c, PieceType type) =>
+            c.IsOnBoard && this[c] is { } p && p.IsWhite == byWhite && p.Type == type;
+
+        // Pawns: a white pawn attacks upward (row - 1), so it sits one row below the target.
+        int pawnRow = byWhite ? 1 : -1;
+        if (Is(square.Offset(pawnRow, -1), PieceType.Pawn) || Is(square.Offset(pawnRow, 1), PieceType.Pawn))
+            return true;
+
+        foreach (var (dr, dc) in Piece.KnightJumps)
+            if (Is(square.Offset(dr, dc), PieceType.Knight))
+                return true;
+
+        for (int dr = -1; dr <= 1; dr++)
+        {
+            for (int dc = -1; dc <= 1; dc++)
+            {
+                if (dr == 0 && dc == 0) continue;
+                if (Is(square.Offset(dr, dc), PieceType.King))
+                    return true;
+
+                bool diagonal = dr != 0 && dc != 0;
+                var c = square.Offset(dr, dc);
+                while (c.IsOnBoard)
+                {
+                    if (this[c] is { } p)
+                    {
+                        if (p.IsWhite == byWhite && (p.Type == PieceType.Queen
+                            || (diagonal ? p.Type == PieceType.Bishop : p.Type == PieceType.Rook)))
+                            return true;
+                        break;
+                    }
+                    c = c.Offset(dr, dc);
+                }
+            }
+        }
+        return false;
+    }
 }

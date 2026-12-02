@@ -6,7 +6,8 @@ public enum PieceType
     Queen,
     Rook,
     Knight,
-    King
+    King,
+    Pawn
 }
 
 
