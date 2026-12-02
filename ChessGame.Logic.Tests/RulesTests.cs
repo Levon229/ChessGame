@@ -1,4 +1,5 @@
 using ChessGame.Logic;
+using ChessGame.Logic.Models;
 
 namespace ChessGame.Logic.Tests;
 
@@ -13,7 +14,7 @@ public class RulesTests
         foreach (var m in moves)
         {
             var c = s.Clone(withHistory: false);
-            c.MakeMove(m, updateStatus: false);
+            c.MakeMove(m, track: false);
             n += Perft(c, depth - 1);
         }
         return n;
@@ -42,7 +43,7 @@ public class RulesTests
     {
         var g = Play("f2f3", "e7e5", "g2g4", "d8h4");
         Assert.Equal(GameStatus.Checkmate, g.Status);
-        Assert.False(g.WhiteWon);
+        Assert.Equal(PieceColor.Black, g.Winner);
         Assert.Equal(["f3", "e5", "g4", "Qh4#"], g.SanMoves);
     }
 

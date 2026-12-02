@@ -30,25 +30,25 @@ public sealed class Board
                 yield return (new Coordinate(i / 8, i % 8), p);
     }
 
-    public Coordinate? FindKing(bool isWhite)
+    public Coordinate? FindKing(PieceColor color)
     {
         for (int i = 0; i < 64; i++)
-            if (_squares[i] is { Type: PieceType.King } k && k.IsWhite == isWhite)
+            if (_squares[i] is { Type: PieceType.King } k && k.Color == color)
                 return new Coordinate(i / 8, i % 8);
         return null;
     }
 
-    public bool IsKingInCheck(bool isWhiteKing) =>
-        FindKing(isWhiteKing) is { } king && IsSquareAttacked(king, !isWhiteKing);
+    public bool IsKingInCheck(PieceColor color) =>
+        FindKing(color) is { } king && IsSquareAttacked(king, color.Opposite());
 
-    /// <summary>Is <paramref name="square"/> attacked by any piece of the given color?</summary>
-    public bool IsSquareAttacked(Coordinate square, bool byWhite)
+    /// <summary>Is <paramref name="square"/> attacked by any piece of color <paramref name="by"/>?</summary>
+    public bool IsSquareAttacked(Coordinate square, PieceColor by)
     {
         bool Is(Coordinate c, PieceType type) =>
-            c.IsOnBoard && this[c] is { } p && p.IsWhite == byWhite && p.Type == type;
+            c.IsOnBoard && this[c] is { } p && p.Color == by && p.Type == type;
 
         // Pawns: a white pawn attacks upward (row - 1), so it sits one row below the target.
-        int pawnRow = byWhite ? 1 : -1;
+        int pawnRow = by == PieceColor.White ? 1 : -1;
         if (Is(square.Offset(pawnRow, -1), PieceType.Pawn) || Is(square.Offset(pawnRow, 1), PieceType.Pawn))
             return true;
 
@@ -70,7 +70,7 @@ public sealed class Board
                 {
                     if (this[c] is { } p)
                     {
-                        if (p.IsWhite == byWhite && (p.Type == PieceType.Queen
+                        if (p.Color == by && (p.Type == PieceType.Queen
                             || (diagonal ? p.Type == PieceType.Bishop : p.Type == PieceType.Rook)))
                             return true;
                         break;

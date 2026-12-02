@@ -11,9 +11,10 @@ public abstract class Piece
     protected static readonly (int, int)[] AllDirections = [.. Orthogonal, .. Diagonal];
     internal static readonly (int, int)[] KnightJumps = [(2, 1), (2, -1), (-2, 1), (-2, -1), (1, 2), (1, -2), (-1, 2), (-1, -2)];
 
-    protected Piece(bool isWhite) => IsWhite = isWhite;
+    protected Piece(PieceColor color) => Color = color;
 
-    public bool IsWhite { get; }
+    public PieceColor Color { get; }
+    protected bool IsWhite => Color == PieceColor.White;
     public abstract PieceType Type { get; }
 
     public char FenChar
@@ -29,7 +30,7 @@ public abstract class Piece
                 PieceType.Queen => 'q',
                 _ => 'k'
             };
-            return IsWhite ? char.ToUpperInvariant(c) : c;
+            return Color == PieceColor.White ? char.ToUpperInvariant(c) : c;
         }
     }
 
@@ -52,7 +53,7 @@ public abstract class Piece
                 }
                 else
                 {
-                    if (target.IsWhite != IsWhite)
+                    if (target.Color != Color)
                         yield return new Move(from, to);
                     break;
                 }
@@ -64,50 +65,64 @@ public abstract class Piece
 
     private static readonly Piece[] Cache =
     [
-        new Pawn(true), new Knight(true), new Bishop(true), new Rook(true), new Queen(true), new King(true),
-        new Pawn(false), new Knight(false), new Bishop(false), new Rook(false), new Queen(false), new King(false)
+        new Pawn(PieceColor.White), new Knight(PieceColor.White), new Bishop(PieceColor.White), new Rook(PieceColor.White), new Queen(PieceColor.White), new King(PieceColor.White),
+        new Pawn(PieceColor.Black), new Knight(PieceColor.Black), new Bishop(PieceColor.Black), new Rook(PieceColor.Black), new Queen(PieceColor.Black), new King(PieceColor.Black)
     ];
 
-    public static Piece Get(PieceType type, bool isWhite) =>
-        Cache.First(p => p.Type == type && p.IsWhite == isWhite);
+    public static Piece Get(PieceType type, PieceColor color) =>
+        Cache[(color == PieceColor.White ? 0 : 6) + Order(type)];
 
-    public static Piece? FromFenChar(char c) => char.ToLowerInvariant(c) switch
+    private static int Order(PieceType t) => t switch
     {
-        'p' => Get(PieceType.Pawn, char.IsUpper(c)),
-        'n' => Get(PieceType.Knight, char.IsUpper(c)),
-        'b' => Get(PieceType.Bishop, char.IsUpper(c)),
-        'r' => Get(PieceType.Rook, char.IsUpper(c)),
-        'q' => Get(PieceType.Queen, char.IsUpper(c)),
-        'k' => Get(PieceType.King, char.IsUpper(c)),
-        _ => null
+        PieceType.Pawn => 0,
+        PieceType.Knight => 1,
+        PieceType.Bishop => 2,
+        PieceType.Rook => 3,
+        PieceType.Queen => 4,
+        _ => 5
     };
+
+    public static Piece? FromFenChar(char c)
+    {
+        PieceType? type = char.ToLowerInvariant(c) switch
+        {
+            'p' => PieceType.Pawn,
+            'n' => PieceType.Knight,
+            'b' => PieceType.Bishop,
+            'r' => PieceType.Rook,
+            'q' => PieceType.Queen,
+            'k' => PieceType.King,
+            _ => null
+        };
+        return type is { } t ? Get(t, char.IsUpper(c) ? PieceColor.White : PieceColor.Black) : null;
+    }
 }
 
-public sealed class Knight(bool isWhite) : Piece(isWhite)
+public sealed class Knight(PieceColor color) : Piece(color)
 {
     public override PieceType Type => PieceType.Knight;
     public override IEnumerable<Move> GetPseudoLegalMoves(GameState s, Coordinate from) => Slide(s.Board, from, KnightJumps, false);
 }
 
-public sealed class Bishop(bool isWhite) : Piece(isWhite)
+public sealed class Bishop(PieceColor color) : Piece(color)
 {
     public override PieceType Type => PieceType.Bishop;
     public override IEnumerable<Move> GetPseudoLegalMoves(GameState s, Coordinate from) => Slide(s.Board, from, Diagonal, true);
 }
 
-public sealed class Rook(bool isWhite) : Piece(isWhite)
+public sealed class Rook(PieceColor color) : Piece(color)
 {
     public override PieceType Type => PieceType.Rook;
     public override IEnumerable<Move> GetPseudoLegalMoves(GameState s, Coordinate from) => Slide(s.Board, from, Orthogonal, true);
 }
 
-public sealed class Queen(bool isWhite) : Piece(isWhite)
+public sealed class Queen(PieceColor color) : Piece(color)
 {
     public override PieceType Type => PieceType.Queen;
     public override IEnumerable<Move> GetPseudoLegalMoves(GameState s, Coordinate from) => Slide(s.Board, from, AllDirections, true);
 }
 
-public sealed class King(bool isWhite) : Piece(isWhite)
+public sealed class King(PieceColor color) : Piece(color)
 {
     public override PieceType Type => PieceType.King;
 
@@ -118,25 +133,25 @@ public sealed class King(bool isWhite) : Piece(isWhite)
 
         // Castling: rights, empty path, king not in / passing through / landing on an attacked square.
         int row = IsWhite ? 7 : 0;
-        if (from != new Coordinate(row, 4) || s.Board.IsSquareAttacked(from, !IsWhite))
+        if (from != new Coordinate(row, 4) || s.Board.IsSquareAttacked(from, Color.Opposite()))
             yield break;
 
         var b = s.Board;
-        bool rookAt(int col) => b[row, col] is { Type: PieceType.Rook } r && r.IsWhite == IsWhite;
+        bool rookAt(int col) => b[row, col] is { Type: PieceType.Rook } r && r.Color == Color;
 
         if (s.Castling.HasFlag(IsWhite ? CastlingRights.WhiteKingside : CastlingRights.BlackKingside)
             && rookAt(7) && b[row, 5] is null && b[row, 6] is null
-            && !b.IsSquareAttacked(new(row, 5), !IsWhite) && !b.IsSquareAttacked(new(row, 6), !IsWhite))
+            && !b.IsSquareAttacked(new(row, 5), Color.Opposite()) && !b.IsSquareAttacked(new(row, 6), Color.Opposite()))
             yield return new Move(from, new(row, 6), Flag: MoveFlag.CastleKingside);
 
         if (s.Castling.HasFlag(IsWhite ? CastlingRights.WhiteQueenside : CastlingRights.BlackQueenside)
             && rookAt(0) && b[row, 1] is null && b[row, 2] is null && b[row, 3] is null
-            && !b.IsSquareAttacked(new(row, 3), !IsWhite) && !b.IsSquareAttacked(new(row, 2), !IsWhite))
+            && !b.IsSquareAttacked(new(row, 3), Color.Opposite()) && !b.IsSquareAttacked(new(row, 2), Color.Opposite()))
             yield return new Move(from, new(row, 2), Flag: MoveFlag.CastleQueenside);
     }
 }
 
-public sealed class Pawn(bool isWhite) : Piece(isWhite)
+public sealed class Pawn(PieceColor color) : Piece(color)
 {
     private static readonly PieceType[] Promotions = [PieceType.Queen, PieceType.Rook, PieceType.Bishop, PieceType.Knight];
 
@@ -164,7 +179,7 @@ public sealed class Pawn(bool isWhite) : Piece(isWhite)
             var to = from.Offset(dir, dc);
             if (!to.IsOnBoard) continue;
 
-            if (b[to] is { } target && target.IsWhite != IsWhite)
+            if (b[to] is { } target && target.Color != Color)
                 foreach (var m in WithPromotion(from, to, lastRow)) yield return m;
             else if (s.EnPassant == to)
                 yield return new Move(from, to, Flag: MoveFlag.EnPassant);
